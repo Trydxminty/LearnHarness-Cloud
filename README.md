@@ -58,7 +58,7 @@ This copies `~/.config/LearnHarness/data` and `auth.json` (API keys). **Afterwar
 ### 5. Use it
 - Open `https://laptop.<tailnet>.ts.net` (the script prints the exact address).
 - **iPhone:** Safari → Share → **Add to Home Screen**.
-- **Models:** API keys and custom endpoints work the same as on desktop. Copilot and Grok sign-in use device codes, so they work from any device. ChatGPT sign-in needs a browser *on the laptop*, because its callback listens on the laptop's `127.0.0.1`; you can also forward that port over SSH. A Claude Code CLI connection would need the CLI installed and logged in as the `learnharness` user.
+- **Models:** API keys and custom endpoints work the same as on desktop. Copilot and Grok sign-in use device codes, so they work from any device. ChatGPT sign-in sends the browser back to `http://127.0.0.1:<port>`, which only exists on the laptop, so from another device the tab fails and the option stays grayed out for 3 minutes. From Arch, run `./linux/chatgpt-signin.sh server` first, then click Connect: it forwards that port over SSH. Sign-in is needed once; the token refreshes on the server after that. A Claude Code CLI connection would need the CLI installed and logged in as the `learnharness` user.
 
 ## Day to day
 
