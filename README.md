@@ -46,7 +46,7 @@ git clone https://github.com/trydxminty/LearnHarness-Cloud C:\LearnHarness-Cloud
 cd C:\LearnHarness-Cloud
 powershell -ExecutionPolicy Bypass -File .\windows\setup.ps1 -ConfigurePower
 ```
-Use `ssh -t` so the password prompt works. The script asks for a password for the new `learnharness` account, builds LearnHarness `v0.7.0`, registers the service and runs `tailscale serve`. `-ConfigurePower` stops the laptop sleeping on AC power or when the lid is closed. If the laptop's firmware or vendor app has a battery charge limit (often 80%), turn it on too.
+The script runs without prompts, so plain `ssh` works. It creates the `learnharness` account with a long random password (nobody signs in as it; the password goes straight to the service and isn't stored), builds LearnHarness `v0.7.0`, registers the service and runs `tailscale serve`. `-ConfigurePower` stops the laptop sleeping on AC power or when the lid is closed. If the laptop's firmware or vendor app has a battery charge limit (often 80%), turn it on too.
 
 ### 4. Bring over your existing data (optional)
 From Arch, with the desktop app closed:

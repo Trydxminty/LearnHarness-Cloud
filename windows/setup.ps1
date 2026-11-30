@@ -98,8 +98,16 @@ try {
 # --- 2. Service account -------------------------------------------------------
 Step "Service account '$ServiceUser'"
 $existing = Get-LocalUser -Name $ServiceUser -ErrorAction SilentlyContinue
-$password = Read-Host -AsSecureString "Password for local account '$ServiceUser' (new, or the existing one)"
-if (-not $existing) {
+# Nobody signs in as this account, so give it a long random password on every
+# run instead of prompting (a prompt cannot work over non-interactive SSH).
+# It is set on the account and handed straight to the service, never stored.
+$bytes = New-Object byte[] 32
+[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+$plain = [Convert]::ToBase64String($bytes) + "aA1!"
+$password = ConvertTo-SecureString $plain -AsPlainText -Force
+if ($existing) {
+	Set-LocalUser -Name $ServiceUser -Password $password -PasswordNeverExpires $true
+} else {
 	New-LocalUser -Name $ServiceUser -Password $password -PasswordNeverExpires `
 		-Description "Runs the LearnHarness server" | Out-Null
 	# Keep it off the sign-in screen.
@@ -114,9 +122,21 @@ icacls $Auth /inheritance:r /grant "${ServiceUser}:(OI)(CI)M" /grant "Administra
 # --- 3. Windows service -------------------------------------------------------
 Step "Registering the $ServiceName service"
 $nextBin = Join-Path $App "node_modules\next\dist\bin\next"
+# The service runs nssm.exe itself as $ServiceUser. winget puts NSSM under the
+# installing admin's own profile, which that account cannot read, so keep a
+# copy in $Root\bin and register the service from there.
+$Bin = Join-Path $Root "bin"
+New-Item -ItemType Directory -Force -Path $Bin | Out-Null
+$nssmSrc = (Get-Item (Get-Command nssm).Source)
+if ($nssmSrc.LinkType -and $nssmSrc.Target) { $nssmSrc = Get-Item ($nssmSrc.Target | Select-Object -First 1) }
+$nssmExe = Join-Path $Bin "nssm.exe"
+if ($nssmSrc.FullName -ne $nssmExe) { Copy-Item -Force $nssmSrc.FullName $nssmExe }
+Set-Alias nssm $nssmExe -Scope Script
 if (-not (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue)) {
 	nssm install $ServiceName $nodeExe | Out-Null
 }
+# Point an existing service at the copy too.
+sc.exe config $ServiceName binPath= "`"$nssmExe`"" | Out-Null
 # 127.0.0.1, not "localhost": on Windows that can resolve to ::1 only, which
 # Tailscale Serve (proxying to 127.0.0.1) would not reach.
 nssm set $ServiceName AppParameters "`"$nextBin`" start -H 127.0.0.1 -p $Port" | Out-Null
@@ -132,7 +152,6 @@ nssm set $ServiceName AppRotateFiles 1 | Out-Null
 nssm set $ServiceName AppRotateBytes 10485760 | Out-Null
 nssm set $ServiceName AppExit Default Restart | Out-Null
 nssm set $ServiceName Start SERVICE_AUTO_START | Out-Null
-$plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($password))
 nssm set $ServiceName ObjectName ".\$ServiceUser" $plain | Out-Null
 $plain = $null
 nssm start $ServiceName | Out-Null
@@ -157,6 +176,9 @@ if ($ConfigurePower) {
 	Step "Power: never sleep on AC, ignore lid close on AC"
 	powercfg /change standby-timeout-ac 0
 	powercfg /change hibernate-timeout-ac 0
+	# Modern Standby (S0) laptops hide the lid setting; writing it while hidden
+	# reports success but cannot be checked. Unhide it first.
+	powercfg -attributes SUB_BUTTONS LIDACTION -ATTRIB_HIDE
 	powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0
 	powercfg /setactive SCHEME_CURRENT
 }
