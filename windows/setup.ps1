@@ -1,0 +1,165 @@
+<#
+.SYNOPSIS
+  Installs LearnHarness on this Windows machine as an always-on background
+  service, reachable privately from your other devices through Tailscale.
+
+.DESCRIPTION
+  Run from an elevated PowerShell (an admin account over SSH is elevated).
+  Safe to re-run: every step checks what is already there.
+
+  What it does:
+    1. Checks Git, Node, NSSM and Tailscale are installed.
+    2. Clones/checks out upstream LearnHarness at -Ref and builds it.
+    3. Creates a low-privilege local account to run the server, so the agent's
+       file tools see that account's empty home folder, not your own.
+    4. Registers a "LearnHarness" Windows service (via NSSM) that starts at
+       boot, listening on 127.0.0.1 only.
+    5. Points Tailscale Serve (HTTPS, tailnet-only) at it.
+    6. Optionally (-ConfigurePower) stops the laptop sleeping on AC power or
+       when the lid is closed.
+
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File .\windows\setup.ps1 -ConfigurePower
+#>
+[CmdletBinding()]
+param(
+	# Upstream git tag/branch to run. Pin a release tag; bump it in update.ps1.
+	[string]$Ref = "v0.7.0",
+	[string]$Root = "C:\LearnHarness",
+	[int]$Port = 3000,
+	# Your tailnet name for this machine, e.g. laptop.tail1234.ts.net.
+	# Detected from `tailscale status` when omitted.
+	[string]$TailnetHost = "",
+	[string]$ServiceName = "LearnHarness",
+	[string]$ServiceUser = "learnharness",
+	[string]$Upstream = "https://github.com/amosblomqvist/learnharness.git",
+	[switch]$ConfigurePower
+)
+
+$ErrorActionPreference = "Stop"
+
+function Step($msg) { Write-Host "`n==> $msg" -ForegroundColor Cyan }
+function Need($cmd, $hint) {
+	if (-not (Get-Command $cmd -ErrorAction SilentlyContinue)) {
+		throw "'$cmd' not found. Install it with:  $hint  (then open a new shell and re-run)"
+	}
+}
+
+# --- 0. Preconditions --------------------------------------------------------
+$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+	throw "Run this from an elevated (administrator) PowerShell."
+}
+
+Step "Checking prerequisites"
+Need git       "winget install --id Git.Git -e"
+Need node      "winget install --id OpenJS.NodeJS -e   (upstream CI uses Node 26)"
+Need nssm      "winget install --id NSSM.NSSM -e"
+Need tailscale "winget install --id Tailscale.Tailscale -e   (then sign in)"
+
+$nodeMajor = [int]((node -v).TrimStart("v").Split(".")[0])
+if ($nodeMajor -lt 26) { Write-Warning "Node $(node -v) detected; upstream builds with Node 26. Upgrade if the build fails." }
+$nodeExe = (Get-Command node).Source
+
+if (-not $TailnetHost) {
+	$status = tailscale status --json | ConvertFrom-Json
+	$TailnetHost = "$($status.Self.DNSName)".TrimEnd(".")
+	if (-not $TailnetHost) { throw "Could not detect the tailnet name. Is Tailscale signed in? Pass -TailnetHost." }
+}
+Write-Host "Tailnet address: https://$TailnetHost"
+
+$App  = Join-Path $Root "app"
+$Data = Join-Path $Root "data"
+$Auth = Join-Path $Root "auth"     # auth.json + subscription credential files live here
+$Logs = Join-Path $Root "logs"
+New-Item -ItemType Directory -Force -Path $Root, $Data, $Auth, $Logs | Out-Null
+
+# --- 1. Fetch + build ---------------------------------------------------------
+$svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+if ($svc -and $svc.Status -eq "Running") { Step "Stopping $ServiceName for rebuild"; nssm stop $ServiceName | Out-Null }
+
+Step "Fetching LearnHarness $Ref"
+if (-not (Test-Path (Join-Path $App ".git"))) {
+	git clone $Upstream $App
+	if ($LASTEXITCODE -ne 0) { throw "git clone failed" }
+}
+Push-Location $App
+try {
+	git fetch --tags origin
+	git checkout --force $Ref
+	if ($LASTEXITCODE -ne 0) { throw "git checkout $Ref failed" }
+
+	Step "Installing dependencies and building (takes a few minutes)"
+	npm ci --no-audit --no-fund;  if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+	npm run plugins:setup;        if ($LASTEXITCODE -ne 0) { throw "plugins:setup failed" }
+	npm run build;                if ($LASTEXITCODE -ne 0) { throw "build failed" }
+} finally { Pop-Location }
+
+# --- 2. Service account -------------------------------------------------------
+Step "Service account '$ServiceUser'"
+$existing = Get-LocalUser -Name $ServiceUser -ErrorAction SilentlyContinue
+$password = Read-Host -AsSecureString "Password for local account '$ServiceUser' (new, or the existing one)"
+if (-not $existing) {
+	New-LocalUser -Name $ServiceUser -Password $password -PasswordNeverExpires `
+		-Description "Runs the LearnHarness server" | Out-Null
+	# Keep it off the sign-in screen.
+	$hide = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList"
+	New-Item -Force -Path $hide | Out-Null
+	New-ItemProperty -Force -Path $hide -Name $ServiceUser -Value 0 -PropertyType DWord | Out-Null
+}
+# Only the service account and admins can touch the data and keys.
+icacls $Root /grant "${ServiceUser}:(OI)(CI)M" /T /Q | Out-Null
+icacls $Auth /inheritance:r /grant "${ServiceUser}:(OI)(CI)M" /grant "Administrators:(OI)(CI)F" /grant "SYSTEM:(OI)(CI)F" /Q | Out-Null
+
+# --- 3. Windows service -------------------------------------------------------
+Step "Registering the $ServiceName service"
+$nextBin = Join-Path $App "node_modules\next\dist\bin\next"
+if (-not (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue)) {
+	nssm install $ServiceName $nodeExe | Out-Null
+}
+# 127.0.0.1, not "localhost": on Windows that can resolve to ::1 only, which
+# Tailscale Serve (proxying to 127.0.0.1) would not reach.
+nssm set $ServiceName AppParameters "`"$nextBin`" start -H 127.0.0.1 -p $Port" | Out-Null
+nssm set $ServiceName AppDirectory $App | Out-Null
+nssm set $ServiceName AppEnvironmentExtra `
+	"NODE_ENV=production" `
+	"LH_DATA_DIR=$Data" `
+	"LH_AUTH_FILE=$(Join-Path $Auth 'auth.json')" `
+	"LH_ALLOWED_HOSTS=$TailnetHost" | Out-Null
+nssm set $ServiceName AppStdout (Join-Path $Logs "server.log") | Out-Null
+nssm set $ServiceName AppStderr (Join-Path $Logs "server.log") | Out-Null
+nssm set $ServiceName AppRotateFiles 1 | Out-Null
+nssm set $ServiceName AppRotateBytes 10485760 | Out-Null
+nssm set $ServiceName AppExit Default Restart | Out-Null
+nssm set $ServiceName Start SERVICE_AUTO_START | Out-Null
+$plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($password))
+nssm set $ServiceName ObjectName ".\$ServiceUser" $plain | Out-Null
+$plain = $null
+nssm start $ServiceName | Out-Null
+
+Start-Sleep -Seconds 8
+try {
+	$r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 "http://127.0.0.1:$Port/"
+	Write-Host "Server answered locally (HTTP $($r.StatusCode))."
+} catch {
+	Write-Warning "Server did not answer yet. Check $Logs\server.log and 'nssm status $ServiceName'."
+}
+
+# --- 4. Tailscale Serve -------------------------------------------------------
+Step "Publishing to your tailnet with Tailscale Serve"
+tailscale serve --bg "http://127.0.0.1:$Port"
+if ($LASTEXITCODE -ne 0) {
+	Write-Warning "tailscale serve failed. Enable MagicDNS and HTTPS Certificates in the Tailscale admin console (DNS page), then re-run."
+}
+
+# --- 5. Power -----------------------------------------------------------------
+if ($ConfigurePower) {
+	Step "Power: never sleep on AC, ignore lid close on AC"
+	powercfg /change standby-timeout-ac 0
+	powercfg /change hibernate-timeout-ac 0
+	powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0
+	powercfg /setactive SCHEME_CURRENT
+}
+
+Write-Host "`nDone. Open https://$TailnetHost on any device signed in to your tailnet." -ForegroundColor Green
+Write-Host "Logs: $Logs\server.log   Data: $Data   Keys: $Auth"
