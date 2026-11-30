@@ -58,7 +58,7 @@ This copies `~/.config/LearnHarness/data` and `auth.json` (API keys). **Afterwar
 ### 5. Use it
 - Open `https://laptop.<tailnet>.ts.net` (the script prints the exact address).
 - **iPhone:** Safari → Share → **Add to Home Screen**.
-- **Models:** API keys and custom endpoints work the same as on desktop. Copilot and Grok sign-in use device codes, so they work from any device. ChatGPT sign-in sends the browser back to `http://127.0.0.1:<port>`, which only exists on the laptop, so from another device the tab fails and the option stays grayed out for 3 minutes. From Arch, run `./linux/chatgpt-signin.sh server` first, then click Connect: it forwards that port over SSH. Sign-in is needed once; the token refreshes on the server after that. A Claude Code CLI connection would need the CLI installed and logged in as the `learnharness` user.
+- **Models:** API keys and custom endpoints work the same as on desktop. Copilot and Grok sign-in use device codes, so they work from any device. ChatGPT sign-in sends the browser back to `http://127.0.0.1:<port>`, which only exists on the laptop, so from another device the tab fails and the option stays grayed out for 3 minutes. From Arch, run `./linux/chatgpt-signin.sh server` first, then click Connect: it forwards that port over SSH. Sign-in is needed once; the token refreshes on the server after that. **Claude Code:** install the CLI on the laptop (`winget install --id Anthropic.ClaudeCode -e`) and re-run `setup.ps1`; it copies `claude.exe` to the `learnharness` account's `~\.local\bin`, where LearnHarness looks. To sign it in, run `claude setup-token` on any computer where you use Claude Code, then on the laptop run `.\windows\set-claude-token.ps1` (over `ssh -t`) and paste the token. It's stored in the service's registry settings, readable only by admins and the service account. Turn on Claude Code under Settings in LearnHarness.
 
 ## Day to day
 
@@ -81,4 +81,6 @@ This copies `~/.config/LearnHarness/data` and `auth.json` (API keys). **Afterwar
 
 - `windows/setup.ps1`: install/repair; safe to re-run
 - `windows/update.ps1`: switch release, rebuild, with data backup
+- `windows/set-claude-token.ps1`: sign the service's Claude Code CLI in with a `claude setup-token` token
+- `linux/chatgpt-signin.sh`: finish a ChatGPT sign-in from Arch
 - `linux/migrate-desktop-data.sh`: copy desktop data from Arch to the laptop

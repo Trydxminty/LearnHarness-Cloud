@@ -141,11 +141,16 @@ sc.exe config $ServiceName binPath= "`"$nssmExe`"" | Out-Null
 # Tailscale Serve (proxying to 127.0.0.1) would not reach.
 nssm set $ServiceName AppParameters "`"$nextBin`" start -H 127.0.0.1 -p $Port" | Out-Null
 nssm set $ServiceName AppDirectory $App | Out-Null
-nssm set $ServiceName AppEnvironmentExtra `
-	"NODE_ENV=production" `
-	"LH_DATA_DIR=$Data" `
-	"LH_AUTH_FILE=$(Join-Path $Auth 'auth.json')" `
-	"LH_ALLOWED_HOSTS=$TailnetHost" | Out-Null
+$envList = @(
+	"NODE_ENV=production",
+	"LH_DATA_DIR=$Data",
+	"LH_AUTH_FILE=$(Join-Path $Auth 'auth.json')",
+	"LH_ALLOWED_HOSTS=$TailnetHost")
+# Keep a Claude Code token saved by set-claude-token.ps1 across re-runs.
+$paramsKey = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName\Parameters"
+$envList += @((Get-ItemProperty -Path $paramsKey -Name AppEnvironmentExtra -ErrorAction SilentlyContinue).AppEnvironmentExtra |
+	Where-Object { $_ -like "CLAUDE_CODE_OAUTH_TOKEN=*" } | Select-Object -Last 1)
+nssm set $ServiceName AppEnvironmentExtra @envList | Out-Null
 nssm set $ServiceName AppStdout (Join-Path $Logs "server.log") | Out-Null
 nssm set $ServiceName AppStderr (Join-Path $Logs "server.log") | Out-Null
 nssm set $ServiceName AppRotateFiles 1 | Out-Null
@@ -162,6 +167,28 @@ try {
 	Write-Host "Server answered locally (HTTP $($r.StatusCode))."
 } catch {
 	Write-Warning "Server did not answer yet. Check $Logs\server.log and 'nssm status $ServiceName'."
+}
+
+# --- 3b. Claude Code CLI (optional) ------------------------------------------
+# LearnHarness looks for claude.exe in the service account's ~\.local\bin.
+# winget installs it under the admin's own profile, so copy it across.
+# Sign it in afterwards with windows\set-claude-token.ps1.
+$claudeCmd = Get-Command claude.exe -ErrorAction SilentlyContinue
+if ($claudeCmd) {
+	$claudeSrc = Get-Item $claudeCmd.Source
+	if ($claudeSrc.LinkType -and $claudeSrc.Target) { $claudeSrc = Get-Item ($claudeSrc.Target | Select-Object -First 1) }
+	# The service account's profile exists once the service has started.
+	$svcHome = (Get-CimInstance Win32_UserProfile | Where-Object { $_.LocalPath -like "*\$ServiceUser" } | Select-Object -First 1).LocalPath
+	if ($svcHome) {
+		Step "Claude Code CLI for $ServiceUser"
+		$claudeBin = Join-Path $svcHome ".local\bin"
+		New-Item -ItemType Directory -Force -Path $claudeBin | Out-Null
+		Copy-Item -Force $claudeSrc.FullName (Join-Path $claudeBin "claude.exe")
+		icacls (Join-Path $svcHome ".local") /grant "${ServiceUser}:(OI)(CI)M" /T /Q | Out-Null
+		Write-Host "Installed $(& (Join-Path $claudeBin 'claude.exe') --version). Sign it in with .\windows\set-claude-token.ps1"
+	} else {
+		Write-Warning "The $ServiceUser profile doesn't exist yet; re-run setup once the service has started to install Claude Code for it."
+	}
 }
 
 # --- 4. Tailscale Serve -------------------------------------------------------
