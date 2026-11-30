@@ -121,6 +121,46 @@ function Build([string]$target) {
 	Set-AppPermissions
 }
 
+# LearnHarness writes credential files that only the service account can read
+# (not even SYSTEM or admins), so a plain copy fails. Robocopy /B uses backup
+# privilege to read them; the copies take the backups folder's permissions,
+# which only admins and SYSTEM can open.
+function Backup-Data([string]$zip) {
+	icacls $Backups /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" /Q | Out-Null
+	$stage = Join-Path $Backups ("stage-" + [IO.Path]::GetFileNameWithoutExtension($zip))
+	try {
+		foreach ($d in "data", "auth") {
+			$old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+			try { robocopy (Join-Path $Root $d) (Join-Path $stage $d) /E /B /COPY:DAT /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null } finally { $ErrorActionPreference = $old }
+			if ($LASTEXITCODE -ge 8) { throw "robocopy of $d failed (exit $LASTEXITCODE)" }
+		}
+		Compress-Archive -Path (Join-Path $stage "data"), (Join-Path $stage "auth") -DestinationPath $zip
+	} finally { Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue }
+}
+
+# Never delete data in place: a recursive delete that fails halfway leaves a
+# half-empty folder. Unpack the backup next to it, check it, then swap
+# folders by renaming, keeping the replaced ones.
+function Restore-Data([string]$zip, [string]$stamp) {
+	$unpacked = Join-Path $Backups "restore-$stamp"
+	Expand-Archive -Path $zip -DestinationPath $unpacked -Force
+	foreach ($d in "data", "auth") {
+		if (-not (Test-Path (Join-Path $unpacked $d))) { throw "Backup $zip has no $d folder; leaving the current one in place." }
+	}
+	foreach ($d in "data", "auth") {
+		$live = Join-Path $Root $d
+		if (Test-Path $live) { Rename-Item -Path $live -NewName "$d-failed-$stamp" }
+		Move-Item -Path (Join-Path $unpacked $d) -Destination $live
+	}
+	Remove-Item -Force $unpacked -ErrorAction SilentlyContinue
+	# Moved folders keep the backups folder's admin-only ACLs; reset them.
+	$data = Join-Path $Root "data"; $auth = Join-Path $Root "auth"
+	icacls $data /reset /T /C /Q | Out-Null
+	icacls $data /grant "${ServiceUser}:(OI)(CI)M" /Q | Out-Null
+	icacls $auth /reset /T /C /Q | Out-Null
+	icacls $auth /inheritance:r /grant:r "${ServiceUser}:(OI)(CI)M" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" /Q | Out-Null
+}
+
 function Healthy {
 	for ($i = 0; $i -lt 30; $i++) {
 		Start-Sleep -Seconds 3
@@ -135,6 +175,8 @@ function Healthy {
 
 # --- Decide what to do ------------------------------------------------------
 $exit = 0
+$restoring = $false
+$backup = $null
 try {
 	Git @("fetch", "--tags", "--force", "origin")
 	$current = GitOut @("describe", "--tags", "--exact-match", "HEAD")
@@ -159,7 +201,7 @@ try {
 	$stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 	$backup = Join-Path $Backups "pre-$Ref-$stamp.zip"
 	Stop-Service -Name $ServiceName
-	Compress-Archive -Path (Join-Path $Root "data"), (Join-Path $Root "auth") -DestinationPath $backup
+	Backup-Data $backup
 	Log "Backed up data and auth to $backup"
 
 	try {
@@ -175,11 +217,10 @@ try {
 		Log "Rolling back to $current"
 		Stop-Service -Name $ServiceName -ErrorAction SilentlyContinue
 		# The new version may have rewritten data before failing; restore it.
-		foreach ($d in "data", "auth") { Remove-Item -Recurse -Force (Join-Path $Root $d) -ErrorAction SilentlyContinue }
-		Expand-Archive -Path $backup -DestinationPath $Root -Force
-		icacls (Join-Path $Root "data") /grant "${ServiceUser}:(OI)(CI)M" /T /Q | Out-Null
-		icacls (Join-Path $Root "auth") /inheritance:r /grant:r "${ServiceUser}:(OI)(CI)M" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" /T /Q | Out-Null
-		Log "Restored data and auth from $backup"
+		$restoring = $true
+		Restore-Data $backup $stamp
+		$restoring = $false
+		Log "Restored data and auth from $backup (the replaced folders are kept as data-failed-$stamp / auth-failed-$stamp)"
 		Build $current
 		Start-Service -Name $ServiceName
 		if (Healthy) { Log "Rolled back: running $current again." } else { Log "ROLLBACK UNHEALTHY: check $Logs\server.log" }
@@ -188,7 +229,12 @@ try {
 	}
 } catch {
 	Log "Auto-update error: $($_.Exception.Message)"
-	if ((Get-Service -Name $ServiceName).Status -ne "Running") { Start-Service -Name $ServiceName -ErrorAction SilentlyContinue }
+	if ($restoring) {
+		# Don't let the server run on a half-restored data folder.
+		Log "RESTORE FAILED: the service is left stopped. Your data is in $backup and in any data-failed-* folder under $Root."
+	} elseif ((Get-Service -Name $ServiceName).Status -ne "Running") {
+		Start-Service -Name $ServiceName -ErrorAction SilentlyContinue
+	}
 	$exit = 1
 } finally {
 	Stop-Transcript | Out-Null
