@@ -45,9 +45,26 @@ $kept = @($current | Where-Object { $_ -and -not $_.StartsWith("$name=") })
 if ($Remove) {
 	$next = $kept
 } else {
-	$secure = Read-Host -AsSecureString "Paste the token from 'claude setup-token'"
-	$token = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)).Trim()
-	if ($token -notmatch '^sk-ant-oat\d*-[A-Za-z0-9_\-]+$') { throw "That doesn't look like a Claude Code token (sk-ant-oat...). Nothing changed." }
+	# The token is long, so terminals often wrap it and a copy brings the line
+	# break along. Read lines until an empty one and join them.
+	Write-Host "Paste the token from 'claude setup-token' (it won't be shown), press Enter, then press Enter again on the empty line."
+	$token = ""
+	for ($i = 0; $i -lt 10; $i++) {
+		$secure = Read-Host -AsSecureString ($(if ($i -eq 0) { "Token" } else { "More (Enter to finish)" }))
+		$part = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
+		if (-not $part.Trim()) { if ($token) { break } else { continue } }
+		$token += $part
+	}
+	# Drop whitespace, quotes and box-drawing characters a terminal copy can include.
+	$token = $token -replace '[\s"''`\u2502\u2503|]', ''
+	if ($token -notmatch '^sk-ant-oat\d+-[A-Za-z0-9_\-]{20,}$') {
+		$why = if (-not $token) { "nothing was pasted" }
+			elseif (-not $token.StartsWith("sk-ant-")) { "it doesn't start with sk-ant- (starts with '$($token.Substring(0, [Math]::Min(6, $token.Length)))')" }
+			elseif (-not $token.StartsWith("sk-ant-oat")) { "it starts with '$($token.Substring(0, [Math]::Min(10, $token.Length)))', which is an API key, not a 'claude setup-token' token" }
+			else { "after the prefix it has characters a token can't contain, or it's too short ($($token.Length) characters)" }
+		$token = $null
+		throw "That isn't a Claude Code token: $why. Nothing changed."
+	}
 	$next = $kept + "$name=$token"
 	$token = $null
 }
