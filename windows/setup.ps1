@@ -33,7 +33,10 @@ param(
 	[string]$ServiceName = "LearnHarness",
 	[string]$ServiceUser = "learnharness",
 	[string]$Upstream = "https://github.com/amosblomqvist/learnharness.git",
-	[switch]$ConfigurePower
+	[switch]$ConfigurePower,
+	# Install a weekly task that moves to each new upstream release, with a data
+	# backup, health check and rollback (see auto-update.ps1).
+	[switch]$AutoUpdate
 )
 
 $ErrorActionPreference = "Stop"
@@ -115,9 +118,23 @@ if ($existing) {
 	New-Item -Force -Path $hide | Out-Null
 	New-ItemProperty -Force -Path $hide -Name $ServiceUser -Value 0 -PropertyType DWord | Out-Null
 }
-# Only the service account and admins can touch the data and keys.
-icacls $Root /grant "${ServiceUser}:(OI)(CI)M" /T /Q | Out-Null
-icacls $Auth /inheritance:r /grant "${ServiceUser}:(OI)(CI)M" /grant "Administrators:(OI)(CI)F" /grant "SYSTEM:(OI)(CI)F" /Q | Out-Null
+# Folders made in C:\ inherit "Authenticated Users: Modify", so every local
+# account could read your chats and replace files the service (and the SYSTEM
+# auto-update task) runs. Replace that: admins and SYSTEM own everything, the
+# service account reads the app and writes only data, logs and Next's cache.
+# SIDs, not names, so this works on non-English Windows.
+$Admins = "*S-1-5-32-544"; $System = "*S-1-5-18"
+icacls $Root /inheritance:r /grant:r "${Admins}:(OI)(CI)F" "${System}:(OI)(CI)F" "${ServiceUser}:(OI)(CI)RX" /Q | Out-Null
+icacls "$Root\*" /reset /T /C /Q | Out-Null
+foreach ($d in $Data, $Logs) { icacls $d /grant "${ServiceUser}:(OI)(CI)M" /Q | Out-Null }
+$nextCache = Join-Path $App ".next\cache"
+New-Item -ItemType Directory -Force -Path $nextCache | Out-Null
+icacls $nextCache /grant "${ServiceUser}:(OI)(CI)M" /Q | Out-Null
+icacls $Auth /inheritance:r /grant:r "${ServiceUser}:(OI)(CI)M" "${Admins}:(OI)(CI)F" "${System}:(OI)(CI)F" /T /Q | Out-Null
+# The scripts in this checkout run elevated; only admins may change them.
+$Repo = Split-Path $PSScriptRoot
+icacls $Repo /inheritance:r /grant:r "${Admins}:(OI)(CI)F" "${System}:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" /Q | Out-Null
+icacls "$Repo\*" /reset /T /C /Q | Out-Null
 
 # --- 3. Windows service -------------------------------------------------------
 Step "Registering the $ServiceName service"
@@ -208,6 +225,11 @@ if ($ConfigurePower) {
 	powercfg -attributes SUB_BUTTONS LIDACTION -ATTRIB_HIDE
 	powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0
 	powercfg /setactive SCHEME_CURRENT
+}
+
+if ($AutoUpdate) {
+	Step "Weekly auto-update task"
+	& (Join-Path $PSScriptRoot "auto-update.ps1") -Install -Root $Root -ServiceName $ServiceName -ServiceUser $ServiceUser -Port $Port
 }
 
 Write-Host "`nDone. Open https://$TailnetHost on any device signed in to your tailnet." -ForegroundColor Green

@@ -21,6 +21,7 @@ There is **one server and one copy of the data**. Every device is just a browser
 - **Tailscale, not port forwarding.** LearnHarness has no login: anyone who reaches it can read everything and spend your API keys. Tailscale limits access to your own devices.
 - **Tailscale Serve works with LearnHarness's same-origin check.** I checked both codebases. Tailscale Serve keeps the original `Host` header and adds `X-Forwarded-Proto: https`. Next.js uses that header to build the request URL as `https://…`, which matches the `Origin` Safari sends. `LH_ALLOWED_HOSTS` allows the `*.ts.net` name. Without that header, every chat message would be refused as "cross-site".
 - **Separate service account.** The agent's read-only file tools look in the *server user's* home folder. Running as a dedicated `learnharness` account means they see an empty profile, not your files.
+- **Locked-down folders.** Folders made in `C:\` let every local account modify them by default. Setup limits `C:\LearnHarness` to admins, SYSTEM and the service account (which can write only `data`, `logs` and Next's cache), so other accounts on the laptop can't read your chats or tamper with what the service and the update task run.
 - **Bound to `127.0.0.1`.** Only Tailscale Serve can reach it, not other devices on your Wi-Fi. (`localhost` can mean only `::1` on Windows, which Tailscale would miss.)
 
 ## Setup
@@ -44,7 +45,7 @@ Close the session and reconnect so the new PATH applies.
 ```powershell
 git clone https://github.com/trydxminty/LearnHarness-Cloud C:\LearnHarness-Cloud
 cd C:\LearnHarness-Cloud
-powershell -ExecutionPolicy Bypass -File .\windows\setup.ps1 -ConfigurePower
+powershell -ExecutionPolicy Bypass -File .\windows\setup.ps1 -ConfigurePower -AutoUpdate
 ```
 The script runs without prompts, so plain `ssh` works. It creates the `learnharness` account with a long random password (nobody signs in as it; the password goes straight to the service and isn't stored), builds LearnHarness `v0.7.0`, registers the service and runs `tailscale serve`. `-ConfigurePower` stops the laptop sleeping on AC power or when the lid is closed. If the laptop's firmware or vendor app has a battery charge limit (often 80%), turn it on too.
 
@@ -67,7 +68,10 @@ This copies `~/.config/LearnHarness/data` and `auth.json` (API keys). **Afterwar
 | Status | `nssm status LearnHarness` |
 | Restart | `nssm restart LearnHarness` |
 | Logs | `Get-Content C:\LearnHarness\logs\server.log -Tail 50 -Wait` |
-| Update to a new release | `.\windows\update.ps1 -Ref v0.8.0` (backs up `data\` first) |
+| Auto-update | Weekly (Sundays 04:00, as SYSTEM) with `-AutoUpdate`: newest release, data backup, health check, rollback. Log: `C:\LearnHarness\logs\auto-update.log` |
+| Update now / pick a release | `.\windows\update.ps1` or `.\windows\update.ps1 -Ref v0.8.0` |
+| Check without changing anything | `.\windows\auto-update.ps1 -CheckOnly` |
+| Turn auto-update off / on | `.\windows\auto-update.ps1 -Uninstall` / `-Install` |
 | Back up | copy `C:\LearnHarness\data` and `C:\LearnHarness\auth` |
 
 ## Known limitations
@@ -80,7 +84,8 @@ This copies `~/.config/LearnHarness/data` and `auth.json` (API keys). **Afterwar
 ## Files
 
 - `windows/setup.ps1`: install/repair; safe to re-run
-- `windows/update.ps1`: switch release, rebuild, with data backup
+- `windows/auto-update.ps1`: update to the newest release (or `-Ref`) with backup, health check and rollback; `-Install` adds the weekly task
+- `windows/update.ps1`: same as `auto-update.ps1 -Ref`
 - `windows/set-claude-token.ps1`: sign the service's Claude Code CLI in with a `claude setup-token` token
 - `linux/chatgpt-signin.sh`: finish a ChatGPT sign-in from Arch
 - `linux/migrate-desktop-data.sh`: copy desktop data from Arch to the laptop
