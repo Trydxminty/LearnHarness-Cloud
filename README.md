@@ -20,7 +20,7 @@ There is **one server and one copy of the data**. Every device is just a browser
 - **No iOS app needed.** All of LearnHarness's agents, graph pipeline and files run in its Next.js server. An app would just be another front end for that server, and Safari already does that job.
 - **Tailscale, not port forwarding.** LearnHarness has no login: anyone who reaches it can read everything and spend your API keys. Tailscale limits access to your own devices.
 - **Tailscale Serve works with LearnHarness's same-origin check.** I checked both codebases. Tailscale Serve keeps the original `Host` header and adds `X-Forwarded-Proto: https`. Next.js uses that header to build the request URL as `https://…`, which matches the `Origin` Safari sends. `LH_ALLOWED_HOSTS` allows the `*.ts.net` name. Without that header, every chat message would be refused as "cross-site".
-- **Separate service account.** The agent's read-only file tools look in the *server user's* home folder. Running as a dedicated `learnharness` account means they see an empty profile, not your files.
+- **Separate service account.** The agent's read-only file tools look in the *server user's* home folder. Running as a dedicated `learnharness` account means they see only the study folders you copy there (see step 4), not the rest of the laptop.
 - **Locked-down folders.** Folders made in `C:\` let every local account modify them by default. Setup limits `C:\LearnHarness` to admins, SYSTEM and the service account (which can write only `data`, `logs` and Next's cache), so other accounts on the laptop can't read your chats or tamper with what the service and the update task run.
 - **Bound to `127.0.0.1`.** Only Tailscale Serve can reach it, not other devices on your Wi-Fi. (`localhost` can mean only `::1` on Windows, which Tailscale would miss.)
 
@@ -56,6 +56,12 @@ From Arch, with the desktop app closed:
 ```
 This copies `~/.config/LearnHarness/data` and `auth.json` (API keys). **Afterwards, use the browser on Arch too, not the desktop app.** Two servers on separate copies will drift apart, and two servers on one copy can corrupt it.
 
+**Your study files need copying too.** The graph only records file names (`Homework/HW_2.pdf`); the tutor opens the files themselves from its home folder, `C:\Users\learnharness`. Importing a file in the graph view doesn't keep it either: only its text goes into the graph. So keep your course folders synced from Arch:
+```bash
+./linux/sync-files.sh --install server
+```
+This adds a systemd user timer that every 5 minutes copies new and changed files from the folders listed in `~/.config/learnharness-sync/folders` (paths under your home) to the same path under `C:\Users\learnharness`, e.g. `~/Documents/Academics/…` → `C:\Users\learnharness\Documents\Academics\…`. It only adds and updates: deleting or renaming a file on Arch leaves the old copy on the laptop. Dot files, `node_modules` and `__pycache__` are skipped. If the laptop already has the files, run `sync-files.sh --seed` before installing so it doesn't send everything again.
+
 ### 5. Use it
 - Open `https://laptop.<tailnet>.ts.net` (the script prints the exact address).
 - **iPhone:** Safari → Share → **Add to Home Screen**.
@@ -73,6 +79,7 @@ This copies `~/.config/LearnHarness/data` and `auth.json` (API keys). **Afterwar
 | Check without changing anything | `.\windows\auto-update.ps1 -CheckOnly` |
 | Turn auto-update off / on | `.\windows\auto-update.ps1 -Uninstall` / `-Install` |
 | Back up | copy `C:\LearnHarness\data` and `C:\LearnHarness\auth` |
+| File sync (on Arch) | add folders to `~/.config/learnharness-sync/folders`; sync now: `learnharness-sync`; log: `journalctl --user -u learnharness-sync`; off: `learnharness-sync --uninstall` |
 
 ## Known limitations
 
@@ -89,3 +96,4 @@ This copies `~/.config/LearnHarness/data` and `auth.json` (API keys). **Afterwar
 - `windows/set-claude-token.ps1`: sign the service's Claude Code CLI in with a `claude setup-token` token
 - `linux/chatgpt-signin.sh`: finish a ChatGPT sign-in from Arch
 - `linux/migrate-desktop-data.sh`: copy desktop data from Arch to the laptop
+- `linux/sync-files.sh`: keep your study folders copied to the laptop so the tutor can open them
